@@ -268,7 +268,7 @@ $('forgot').onclick=()=>sheet(`<h3>Code oublié</h3>
 /* ---------- feuille (dialogue) ---------- */
 function sheet(html,bind){$('sheetIn').innerHTML=html;$('sheet').classList.remove('hide');$('sheetIn').querySelectorAll('[data-close]').forEach(b=>b.onclick=closeSheet);bind&&bind($('sheetIn'))}
 function closeSheet(){$('sheet').classList.add('hide');$('sheetIn').innerHTML=''}
-$('sheet').addEventListener('click',e=>{if(e.target.id==='sheet')closeSheet()});
+$('sheet').addEventListener('click',e=>{if(e.target.id==='sheet'){stopCam();closeSheet()}});
 
 /* ---------- navigation ---------- */
 let S={view:'list',cid:null,q:'',filter:'due',draft:null,form:null};
@@ -414,7 +414,7 @@ ${c?`<div style="margin-top:22px">${c.arch?'<button class="btn full" id="arch">R
   $('nm').oninput=e=>{f.name=e.target.value;dup();snap()};
   $('ph').oninput=e=>{f.phone=e.target.value;snap()};
   if($('init'))$('init').oninput=e=>{e.target.value=e.target.value.replace(/\D/g,'').slice(0,9);f.init=e.target.value;snap()};
-  $('cam').onclick=()=>$('camIn').click();
+  $('cam').onclick=openCam;
   $('gal').onclick=()=>$('galIn').click();
   if($('noPh'))$('noPh').onclick=()=>{f.photo='';vForm(m)};
   dup();
@@ -429,15 +429,47 @@ ${c?`<div style="margin-top:22px">${c.arch?'<button class="btn full" id="arch">R
   };
   if($('arch'))$('arch').onclick=()=>{c.arch=!c.arch;markDirty(c.id);S.form=null;if(c.arch){go('list');toast('Client archivé')}else go('client',{cid:c.id})};
 }
+function squareJpeg(src,w,h){
+  const s=Math.min(w,h),T=320;const cv=document.createElement('canvas');cv.width=cv.height=T;
+  cv.getContext('2d').drawImage(src,(w-s)/2,(h-s)/2,s,s,0,0,T,T);
+  let q=.72,d=cv.toDataURL('image/jpeg',q);while(d.length>40000&&q>.3){q-=.12;d=cv.toDataURL('image/jpeg',q)}
+  return d;
+}
+function setPhoto(d){if(S.form){S.form.photo=d;render();snap();toast('Photo ajoutée')}}
 function photoFrom(input){
-  input.onchange=()=>{const file=input.files&&input.files[0];input.value='';if(!file)return;
+  input.onchange=async()=>{const file=input.files&&input.files[0];input.value='';if(!file)return;
+    try{if(window.createImageBitmap){const bm=await createImageBitmap(file);setPhoto(squareJpeg(bm,bm.width,bm.height));bm.close&&bm.close();return}}catch(e){}
     const url=URL.createObjectURL(file);const img=new Image();
-    img.onload=()=>{const s=Math.min(img.naturalWidth,img.naturalHeight),T=320;const cv=document.createElement('canvas');cv.width=cv.height=T;
-      const x=cv.getContext('2d');x.drawImage(img,(img.naturalWidth-s)/2,(img.naturalHeight-s)/2,s,s,0,0,T,T);URL.revokeObjectURL(url);
-      let q=.72,d=cv.toDataURL('image/jpeg',q);while(d.length>40000&&q>.3){q-=.12;d=cv.toDataURL('image/jpeg',q)}
-      if(S.form){S.form.photo=d;render();snap()}};
-    img.onerror=()=>{URL.revokeObjectURL(url);toast('Image illisible')};
+    img.onload=()=>{setPhoto(squareJpeg(img,img.naturalWidth,img.naturalHeight));URL.revokeObjectURL(url)};
+    img.onerror=()=>{URL.revokeObjectURL(url);toast('Image illisible. Essayez « Choisir une image ».')};
     img.src=url};
+}
+/* appareil photo en direct (ordinateur et téléphone), repli sur l'appareil photo du système */
+let camStream=null,camFacing='environment';
+function stopCam(){if(camStream){camStream.getTracks().forEach(t=>t.stop());camStream=null}}
+function camFallback(msg){
+  sheet(`<h3>Prendre une photo</h3><p>${msg}</p><div class="stack"><button class="btn pri full" id="cf1">📷 Ouvrir l'appareil photo du téléphone</button><button class="btn full" id="cf2">Choisir une image dans la galerie</button><button class="btn full" data-close>Annuler</button></div>`,sh=>{
+    sh.querySelector('#cf1').onclick=()=>{closeSheet();$('camIn').click()};
+    sh.querySelector('#cf2').onclick=()=>{closeSheet();$('galIn').click()};
+  });
+}
+async function openCam(){
+  if(!(navigator.mediaDevices&&navigator.mediaDevices.getUserMedia)){$('camIn').click();return}
+  sheet(`<h3>Prendre une photo</h3><video id="cv" playsinline muted autoplay style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:16px;background:#000"></video>
+<div class="stack" style="margin-top:12px"><button class="btn pri full" id="shot" style="height:60px;font-size:19px" disabled>📷 Prendre la photo</button>
+<div class="two" style="margin:0"><button class="btn" id="flip">Changer de caméra</button><button class="btn" id="camX">Annuler</button></div></div>`,async sh=>{
+    const v=sh.querySelector('#cv');
+    const start=async()=>{stopCam();
+      try{camStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:camFacing,width:{ideal:960},height:{ideal:960}},audio:false})}
+      catch(e){try{camStream=await navigator.mediaDevices.getUserMedia({video:true,audio:false})}catch(e2){stopCam();camFallback(e2&&e2.name==='NotAllowedError'?'L\'accès à la caméra a été refusé. Vous pouvez l\'autoriser dans les réglages du navigateur, ou utiliser :':'La caméra en direct n\'est pas disponible ici. Utilisez plutôt :');return}}
+      if(!document.contains(v)){stopCam();return}
+      v.srcObject=camStream;try{await v.play()}catch(e){}
+      sh.querySelector('#shot').disabled=false};
+    sh.querySelector('#shot').onclick=()=>{if(!v.videoWidth)return;const d=squareJpeg(v,v.videoWidth,v.videoHeight);stopCam();closeSheet();setPhoto(d)};
+    sh.querySelector('#flip').onclick=()=>{camFacing=camFacing==='environment'?'user':'environment';start()};
+    sh.querySelector('#camX').onclick=()=>{stopCam();closeSheet()};
+    start();
+  });
 }
 photoFrom($('camIn'));photoFrom($('galIn'));
 
@@ -455,7 +487,7 @@ function vSettings(m){
 <label class="f" for="lm">Verrouiller après</label>
 <select class="in" id="lm">${[[1,'1 minute hors de l\'appli'],[2,'2 minutes'],[5,'5 minutes'],[15,'15 minutes']].map(([v,l])=>`<option value="${v}" ${D.lockMin==v?'selected':''}>${l}</option>`).join('')}</select>
 <div class="stack" style="margin-top:10px"><button class="btn full" id="lockNow">Verrouiller maintenant</button><button class="btn full" id="chg">Changer le code secret</button></div></div>
-<div class="card"><h4>Données</h4><p>${n} client(s), ${ops} mouvement(s).</p><p class="note">Version 1.0 · Les données ne sont partagées avec personne.</p></div>`;
+<div class="card"><h4>Données</h4><p>${n} client(s), ${ops} mouvement(s).</p><p class="note">Version 1.1 · Les données ne sont partagées avec personne.</p></div>`;
   $('shop').oninput=e=>{D.shop=e.target.value.slice(0,60);save()};
   $('shop').onchange=()=>{flushMeta()};
   $('lm').onchange=e=>{D.lockMin=+e.target.value;save()};
